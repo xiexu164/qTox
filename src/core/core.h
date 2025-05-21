@@ -15,8 +15,10 @@
 #include "toxfile.h"
 #include "toxid.h"
 #include "toxpk.h"
+#include "src/persistence/productrepository.h" // Added include
 
 #include "src/model/status.h"
+#include "src/model/product.h" // For QList<Product> and Product object
 
 #include <QMutex>
 #include <QObject>
@@ -62,6 +64,8 @@ public:
     CoreAV* getAv();
     void setAv(CoreAV* coreAv);
 
+    void setProductRepository(ProductRepository* repository); // Added method
+
     CoreFile* getCoreFile() const;
     Tox* getTox() const;
     QRecursiveMutex& getCoreLoopLock() const;
@@ -94,6 +98,11 @@ public:
 
     QByteArray getSelfDhtId() const;
     int getSelfUdpPort() const;
+
+    // Product Sharing Methods
+    void sendGetProductsRequest(const ToxPk& friendKey);
+    void sendProductsListResponse(const ToxPk& friendKey, const QList<Product>& products); // Should be private or called internally
+    void sendProductPurchaseRequest(const ToxPk& sellerFriendKey, const QString& productId, const QString& shippingAddress);
 
 public slots:
     void start();
@@ -181,6 +190,10 @@ signals:
 
     void failedToRemoveFriend(uint32_t friendId);
 
+    // Product Sharing Signals
+    void productsListReceived(const ToxPk& friendKey, const QList<Product>& products);
+    void productPurchaseRequestReceived(const ToxPk& buyerKey, const QString& productId, const QString& shippingAddress);
+
 private:
     Core(QThread* coreThread_, IBootstrapListGenerator& bootstrapListGenerator_,
          const ICoreSettings& settings_);
@@ -198,6 +211,12 @@ private:
                                     void* core);
     static void onConnectionStatusChanged(Tox* tox, uint32_t friendId, Tox_Connection status,
                                           void* vCore);
+
+    // Custom packet handlers
+    static void onLosslessPacket(Tox* tox, uint32_t friendId, const uint8_t* data, size_t length, void* core);
+    static void onLossyPacket(Tox* tox, uint32_t friendId, const uint8_t* data, size_t length, void* core);
+
+
     static void onConferenceInvite(Tox* tox, uint32_t friendId, Tox_Conference_Type type,
                                    const uint8_t* cookie, size_t length, void* vCore);
     static void onConferenceMessage(Tox* tox, uint32_t conferenceId, uint32_t peerId,
@@ -211,6 +230,9 @@ private:
 
     static void onReadReceiptCallback(Tox* tox, uint32_t friendId, uint32_t receipt, void* core);
 
+    // Internal helper for sending custom packets
+    bool sendLosslessPacket(uint32_t friendId, const QByteArray& data);
+
     void sendConferenceMessageWithType(int conferenceId, const QString& message, Tox_Message_Type type);
     bool sendMessageWithType(uint32_t friendId, const QString& message, Tox_Message_Type type,
                              ReceiptNum& receipt);
@@ -219,6 +241,12 @@ private:
     void makeTox(QByteArray savedata, ICoreSettings* s);
     void loadFriends();
     void loadConferences();
+
+    // Product related internal handlers
+    void handleGetProductsRequest(const ToxPk& friendKey, const QByteArray& payload); // Changed signature to use ToxPk
+    void handleProductsListResponse(const ToxPk& friendKey, const QByteArray& payload); // Changed signature to use ToxPk
+    void handleProductPurchaseRequest(const ToxPk& buyerKey, const QByteArray& payload); // Changed signature to use ToxPk
+
     void bootstrapDht();
 
     void checkLastOnline(uint32_t friendId);
@@ -247,13 +275,17 @@ private:
  */
 #define CORE_DISCONNECT_TOLERANCE 30
 
+    // Custom Packet Types for Product Sharing
+    static const uint8_t MSG_TYPE_GET_PRODUCTS_REQUEST     = 0xA0; 
+    static const uint8_t MSG_TYPE_PRODUCTS_LIST_RESPONSE   = 0xA1; 
+    static const uint8_t MSG_TYPE_PRODUCT_PURCHASE_REQUEST = 0xA2; 
+
     using ToxPtr = std::unique_ptr<Tox, ToxDeleter>;
     ToxPtr tox;
 
     std::unique_ptr<CoreFile> file;
     CoreAV* av = nullptr;
     QTimer* toxTimer = nullptr;
-    // recursive, since we might call our own functions
     mutable QRecursiveMutex coreLoopLock;
 
     std::unique_ptr<QThread> coreThread;
@@ -261,4 +293,16 @@ private:
     const ICoreSettings& settings;
     bool isConnected = false;
     int tolerance = CORE_DISCONNECT_TOLERANCE;
+    ProductRepository* m_productRepository = nullptr; // Added member
 };
+
+// QDataStream operators for Product and ToxPk
+// These should be defined in their respective .cpp files or a common serialization utility.
+// For now, they are declared here if not already, and defined in core.cpp or product.cpp
+#include <QDataStream>
+QDataStream& operator<<(QDataStream& out, const Product& product);
+QDataStream& operator>>(QDataStream& in, Product& product);
+QDataStream& operator<<(QDataStream& out, const ToxPk& pk);
+QDataStream& operator>>(QDataStream& in, ToxPk& pk);
+
+#endif // CORE_H

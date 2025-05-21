@@ -3,32 +3,36 @@
 
 #include <QWidget>
 #include <QList>
-#include "src/model/product.h" // Needs Product struct
-#include "src/core/toxpk.h"   // Needs ToxPk
+#include "src/model/product.h" 
+#include "src/core/toxpk.h"   
+#include "src/persistence/productrepository.h" // Added include
 
 // Forward declarations
 namespace Ui {
-class ProductSearchResultsWidget; // If using a .ui file
+class ProductSearchResultsWidget; 
 }
-class Core;
+class Core; 
 class QTableView;
 class QPushButton;
 class QStandardItemModel;
 class QLabel;
 class QModelIndex;
-// class ProductRepository; // For later actual searching
+class ContentDialog; // Added forward declaration
+class QLayout; // Added forward declaration
+
 
 class ProductSearchResultsWidget : public QWidget
 {
     Q_OBJECT
 
 public:
-    explicit ProductSearchResultsWidget(Core* coreInstance, QWidget *parent = nullptr);
+    explicit ProductSearchResultsWidget(Core* coreInstance, QWidget *parent = nullptr); // Added Core*
     ~ProductSearchResultsWidget();
 
+    void setProductRepository(ProductRepository* repository); // Added setter
     void displayResults(const QList<Product>& products);
-    void show(class QLayout* layout); // For embedding in MainWindow's contentLayout
-    void show(class ContentDialog* dialog); // For showing in a separate dialog
+    void show(QLayout* layout); 
+    void show(ContentDialog* dialog); 
     bool isShown() const;
 
 
@@ -43,14 +47,14 @@ private:
     QLabel* m_selectedProductNameLabel;
     QLabel* m_selectedProductDescriptionLabel;
     QLabel* m_selectedProductPriceLabel;
-    QLabel* m_selectedProductOwnerLabel; // To show who is selling
+    QLabel* m_selectedProductOwnerLabel; 
 
-    Core* m_core;
-    // ProductRepository* m_productRepository; // For future use
+    Core* m_core; // Added Core member
+    ProductRepository* m_productRepository = nullptr; // Added repository member
     QStandardItemModel* m_resultsModel;
-    QList<Product> m_currentResults; // Cache of products currently displayed
+    // QList<Product> m_currentResults; // This was present but not strictly needed if model holds all data
 
-    void setupUi(); // Call this in constructor if not using .ui file
+    void setupUi(); 
     Product getProductFromModel(const QModelIndex& index) const;
 };
 

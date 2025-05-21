@@ -6,7 +6,7 @@
 #pragma once
 
 #include "genericchatitemwidget.h"
-#include "ui_mainwindow.h"
+#include "ui_mainwindow.h" // Assuming ui_mainwindow.h is generated from mainwindow.ui
 
 #include "audio/iaudiocontrol.h"
 #include "audio/iaudiosink.h"
@@ -19,6 +19,7 @@
 #include "src/model/notificationgenerator.h"
 #include "src/platform/desktop_notifications/desktopnotify.h"
 #include "src/widget/form/debugwidget.h"
+// #include "src/persistence/productrepository.h" // No longer directly needed here, Profile handles it
 
 #include <QFileInfo>
 #include <QMainWindow>
@@ -26,10 +27,15 @@
 #include <QSystemTrayIcon>
 #include <QUrl>
 
-namespace Ui {
-class MainWindow;
-}
+// Forward declarations for Qt classes used in the header
+class QActionGroup;
+class QMenu;
+class QPushButton;
+class QSplitter;
+class QTimer;
+class QLineEdit; // Added for productSearchEdit
 
+// Forward declarations for qTox classes
 class AddFriendForm;
 class AlSink;
 class Camera;
@@ -54,11 +60,6 @@ class DocumentCache;
 class MaskablePixmapWidget;
 class ProfileForm;
 class ProfileInfo;
-class QActionGroup;
-class QMenu;
-class QPushButton;
-class QSplitter;
-class QTimer;
 class SettingsWidget;
 class SystemTrayIcon;
 class VideoSurface;
@@ -77,6 +78,11 @@ class IPC;
 class ToxSave;
 class Nexus;
 
+// Forward declarations for our custom widgets
+class MyStoreWidget;
+class ProductSearchResultsWidget;
+
+
 class Widget final : public QMainWindow
 {
     Q_OBJECT
@@ -89,6 +95,8 @@ private:
         TransferButton,
         SettingButton,
         DebugButton,
+        MyStoreButton,        // Added for MyStoreWidget
+        ProductSearchButton,  // Added for ProductSearchResultsWidget
         None,
     };
 
@@ -100,6 +108,8 @@ private:
         ProfileDialog,
         ConferenceDialog,
         DebugDialog,
+        MyStoreDialog,              // Added for MyStoreWidget
+        ProductSearchResultsDialog  // Added for ProductSearchResultsWidget
     };
 
     enum class FilterCriteria
@@ -198,6 +208,12 @@ public slots:
     void onUpdateAvailable();
     void onCoreChanged(Core& core);
 
+    // Slots for new features
+    void onMyStoreButtonClicked();
+    void onProductSearchClicked();
+    void onProductPurchaseRequest(const ToxPk& buyerKey, const QString& productId, const QString& shippingAddress);
+
+
 signals:
     void friendRequestAccepted(const ToxPk& friendPk);
     void friendRequested(const ToxId& friendAddress, const QString& message);
@@ -281,9 +297,11 @@ private:
     void cleanupNotificationSound();
     void acceptFileTransfer(const ToxFile& file, const QString& path);
     void formatWindowTitle(const QString& content);
+    ChatForm* getChatForm(const Friend* f) const; // Helper to get ChatForm
+
 
 private:
-    Profile& profile;
+    Profile& profile; // Reference to the current profile
     std::unique_ptr<QSystemTrayIcon> icon;
     QMenu* trayMenu;
     QAction* statusOnline;
@@ -306,7 +324,7 @@ private:
     QAction* filterDisplayName;
     QAction* filterDisplayActivity;
 
-    Ui::MainWindow* ui;
+    Ui::MainWindow* ui; // This should contain myStoreButton if defined in .ui
     QSplitter* centralLayout;
     QPoint dragPosition;
     ContentLayout* contentLayout;
@@ -318,7 +336,10 @@ private:
 
     QPointer<DebugWidget> debugWidget;
     QPointer<SettingsWidget> settingsWidget;
-    std::unique_ptr<UpdateCheck> updateCheck; // ownership should be moved outside Widget once non-singleton
+    MyStoreWidget* myStoreWidget = nullptr; 
+    ProductSearchResultsWidget* productSearchResultsWidget = nullptr; 
+
+    std::unique_ptr<UpdateCheck> updateCheck; 
     FilesForm* filesForm;
     static Widget* instance;
     GenericChatroomWidget* activeChatroomWidget;
@@ -340,12 +361,7 @@ private:
     Settings& settings;
 
     QMap<ToxPk, FriendWidget*> friendWidgets;
-    // Shared pointer because QMap copies stuff all over the place
     QMap<ToxPk, std::shared_ptr<FriendMessageDispatcher>> friendMessageDispatchers;
-    // Stop gap method of linking our friend messages back to a conference id.
-    // Eventual goal is to have a notification manager that works on
-    // Messages hooked up to message dispatchers but we aren't there
-    // yet
     QMap<ToxPk, QMetaObject::Connection> friendAlertConnections;
     QMap<ToxPk, std::shared_ptr<ChatHistory>> friendChatLogs;
     QMap<ToxPk, std::shared_ptr<FriendChatroom>> friendChatRooms;
@@ -353,16 +369,11 @@ private:
 
     QMap<ConferenceId, ConferenceWidget*> conferenceWidgets;
     QMap<ConferenceId, std::shared_ptr<ConferenceMessageDispatcher>> conferenceMessageDispatchers;
-
-    // Stop gap method of linking our conference messages back to a conference id.
-    // Eventual goal is to have a notification manager that works on
-    // Messages hooked up to message dispatchers but we aren't there
-    // yet
     QMap<ConferenceId, QMetaObject::Connection> conferenceAlertConnections;
     QMap<ConferenceId, std::shared_ptr<IChatLog>> conferenceLogs;
     QMap<ConferenceId, std::shared_ptr<ConferenceRoom>> conferenceRooms;
     QMap<ConferenceId, QSharedPointer<ConferenceForm>> conferenceForms;
-    Core* core = nullptr;
+    Core* core = nullptr; // Pointer to the Core instance
 
 
     std::unique_ptr<MessageProcessor::SharedParams> sharedMessageProcessorParams;
@@ -384,11 +395,17 @@ private:
     std::unique_ptr<DocumentCache> documentCache;
     CameraSource& cameraSource;
     Style& style;
-    IMessageBoxManager* messageBoxManager = nullptr; // freed by Qt on destruction
+    IMessageBoxManager* messageBoxManager = nullptr; 
     std::unique_ptr<FriendList> friendList;
     std::unique_ptr<ConferenceList> conferenceList;
     std::unique_ptr<ContentDialogManager> contentDialogManager;
     IPC& ipc;
     std::unique_ptr<ToxSave> toxSave;
     Nexus& nexus;
+
+    // UI elements for product search (programmatically added)
+    QLineEdit* productSearchEdit = nullptr; // Moved from Ui namespace
+    QPushButton* productSearchButton = nullptr; // Moved from Ui namespace
 };
+
+#endif // WIDGET_H

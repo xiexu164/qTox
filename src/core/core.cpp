@@ -16,8 +16,11 @@
 #include "src/model/conferenceinvite.h"
 #include "src/model/ibootstraplistgenerator.h"
 #include "src/model/status.h"
-#include "src/persistence/profile.h"
+#include "src/persistence/profile.h" // For product repository access in future, not directly here
+#include "src/persistence/productrepository.h" // For m_productRepository
+#include "src/model/product.h" // For Product struct and QDataStream operators
 #include "util/toxcoreerrorparser.h"
+
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -25,13 +28,9 @@
 #include <QString>
 #include <QStringBuilder>
 #include <QTimer>
-
-#include <algorithm>
-#include <cassert>
-#include <chrono>
-#include <memory>
-#include <random>
-#include <tox/tox.h>
+#include <QDataStream> // For product serialization
+#include <QBuffer>     // For QDataStream with QByteArray
+#include <QDebug>      // For qDebug
 
 const QString Core::TOX_EXT = ".tox";
 
@@ -55,6 +54,7 @@ Core::Core(QThread* coreThread_, IBootstrapListGenerator& bootstrapListGenerator
     , coreThread(coreThread_)
     , bootstrapListGenerator(bootstrapListGenerator_)
     , settings(settings_)
+    , m_productRepository(nullptr) // Initialize m_productRepository
 {
     assert(toxTimer);
     // need to migrate Settings and History if this changes
@@ -97,6 +97,10 @@ void Core::registerCallbacks(Tox* tox)
     tox_callback_conference_peer_list_changed(tox, onConferencePeerListChange);
     tox_callback_conference_peer_name(tox, onConferencePeerNameChange);
     tox_callback_conference_title(tox, onConferenceTitleChange);
+
+    // Register custom packet handlers
+    tox_callback_friend_lossless_packet(tox, onLosslessPacket);
+    tox_callback_friend_lossy_packet(tox, onLossyPacket);
 }
 
 /**
@@ -536,6 +540,52 @@ void Core::onReadReceiptCallback(Tox* tox, uint32_t friendId, uint32_t receipt, 
     std::ignore = tox;
     emit static_cast<Core*>(core)->receiptReceived(friendId, ReceiptNum{receipt});
 }
+
+// --- Custom Packet Handlers ---
+void Core::onLosslessPacket(Tox* tox, uint32_t friendIdNum, const uint8_t* data, size_t length, void* vCore)
+{
+    std::ignore = tox;
+    Core* core = static_cast<Core*>(vCore);
+    if (length == 0) {
+        qWarning() << "Received empty lossless packet from friend" << friendIdNum;
+        return;
+    }
+
+    ToxPk friendKey = core->getFriendPublicKey(friendIdNum);
+    if (!friendKey.isValid()) {
+         qWarning() << "Received lossless packet from unknown friendId" << friendIdNum;
+         return;
+    }
+
+    uint8_t type = data[0];
+    QByteArray payload = QByteArray(reinterpret_cast<const char*>(data + 1), length - 1);
+
+    qDebug() << "Lossless packet received from friend" << friendIdNum << "(" << friendKey.toString() << ") type:" << type << "payload size:" << payload.size();
+
+    switch (type) {
+        case MSG_TYPE_GET_PRODUCTS_REQUEST:
+            core->handleGetProductsRequest(friendKey, payload);
+            break;
+        case MSG_TYPE_PRODUCTS_LIST_RESPONSE:
+            core->handleProductsListResponse(friendKey, payload);
+            break;
+        case MSG_TYPE_PRODUCT_PURCHASE_REQUEST:
+            core->handleProductPurchaseRequest(friendKey, payload);
+            break;
+        default:
+            qWarning() << "Received unknown lossless packet type" << type << "from friend" << friendKey.toString();
+            break;
+    }
+}
+
+void Core::onLossyPacket(Tox* tox, uint32_t friendId, const uint8_t* data, size_t length, void* vCore)
+{
+    std::ignore = tox;
+    std::ignore = vCore;
+    if (length == 0) return;
+    qDebug() << "Lossy packet received from friend" << friendId << "type:" << data[0] << "length:" << length;
+}
+// --- End Custom Packet Handlers ---
 
 void Core::acceptFriendRequest(const ToxPk& friendPk)
 {
@@ -1330,3 +1380,209 @@ void Core::setNospam(uint32_t nospam)
     tox_self_set_nospam(tox.get(), nospam);
     emit idSet(getSelfId());
 }
+
+
+// --- Product Sharing Method Implementations ---
+
+void Core::setProductRepository(ProductRepository* repository) {
+    m_productRepository = repository;
+}
+
+bool Core::sendLosslessPacket(uint32_t friendId, const QByteArray& data)
+{
+    const QMutexLocker<QRecursiveMutex> ml{&coreLoopLock};
+    if (data.isEmpty()) {
+        qWarning() << "Attempted to send an empty lossless packet.";
+        return false;
+    }
+
+    Tox_Err_Friend_Send_Lossless_Packet error;
+    bool success = tox_friend_send_lossless_packet(tox.get(), friendId,
+                                       reinterpret_cast<const uint8_t*>(data.constData()),
+                                       data.size(), &error);
+    if (!PARSE_ERR(error) || !success) {
+        qWarning() << "Failed to send lossless packet to friend" << friendId << "Error:" << error;
+        return false;
+    }
+    return true;
+}
+
+void Core::sendGetProductsRequest(const ToxPk& friendKey)
+{
+    const QMutexLocker<QRecursiveMutex> ml{&coreLoopLock};
+    Tox_Err_Friend_By_Public_Key err_get_friend;
+    uint32_t friendId = tox_friend_by_public_key(tox.get(), friendKey.getData(), &err_get_friend);
+
+    if (!PARSE_ERR(err_get_friend)) {
+        qWarning() << "sendGetProductsRequest: Friend not found for PK:" << friendKey.toString();
+        return;
+    }
+
+    QByteArray packet;
+    packet.append(MSG_TYPE_GET_PRODUCTS_REQUEST);
+    // Payload is empty for this request type
+
+    qDebug() << "Sending MSG_TYPE_GET_PRODUCTS_REQUEST to friend" << friendId << "(" << friendKey.toString() << ")";
+    sendLosslessPacket(friendId, packet);
+}
+
+void Core::sendProductsListResponse(const ToxPk& friendKey, const QList<Product>& products)
+{
+    const QMutexLocker<QRecursiveMutex> ml{&coreLoopLock};
+    Tox_Err_Friend_By_Public_Key err_get_friend;
+    uint32_t friendId = tox_friend_by_public_key(tox.get(), friendKey.getData(), &err_get_friend);
+
+    if (!PARSE_ERR(err_get_friend)) {
+        qWarning() << "sendProductsListResponse: Friend not found for PK:" << friendKey.toString();
+        return;
+    }
+
+    QByteArray payload;
+    QDataStream stream(&payload, QIODevice::WriteOnly);
+    stream << products;
+
+    QByteArray packet;
+    packet.append(MSG_TYPE_PRODUCTS_LIST_RESPONSE);
+    packet.append(payload);
+
+    qDebug() << "Sending MSG_TYPE_PRODUCTS_LIST_RESPONSE to friend" << friendId << "(" << friendKey.toString() << ") with" << products.count() << "products.";
+    sendLosslessPacket(friendId, packet);
+}
+
+void Core::sendProductPurchaseRequest(const ToxPk& sellerFriendKey, const QString& productId, const QString& shippingAddress)
+{
+    const QMutexLocker<QRecursiveMutex> ml{&coreLoopLock};
+    Tox_Err_Friend_By_Public_Key err_get_friend;
+    uint32_t friendId = tox_friend_by_public_key(tox.get(), sellerFriendKey.getData(), &err_get_friend);
+
+    if (!PARSE_ERR(err_get_friend)) {
+        qWarning() << "sendProductPurchaseRequest: Friend not found for PK:" << sellerFriendKey.toString();
+        return;
+    }
+
+    QByteArray payload;
+    QDataStream stream(&payload, QIODevice::WriteOnly);
+    stream << productId << shippingAddress;
+
+    QByteArray packetData;
+    packetData.append(MSG_TYPE_PRODUCT_PURCHASE_REQUEST);
+    packetData.append(payload);
+
+    qDebug() << "Sending MSG_TYPE_PRODUCT_PURCHASE_REQUEST to friend" << friendId << "(" << sellerFriendKey.toString() << ") for product" << productId;
+    sendLosslessPacket(friendId, packetData);
+}
+
+// --- Product Related Internal Handlers ---
+void Core::handleGetProductsRequest(const ToxPk& friendKey, const QByteArray& payload)
+{
+    Q_UNUSED(payload); 
+    qDebug() << "Received MSG_TYPE_GET_PRODUCTS_REQUEST from friend" << friendKey.toString();
+
+    QList<Product> userProducts;
+    if (m_productRepository) {
+        userProducts = m_productRepository->getProductsByOwner(getSelfPublicKey());
+        qDebug() << "Fetched" << userProducts.count() << "products for self to send to" << friendKey.toString();
+    } else {
+        qWarning() << "ProductRepository not available in handleGetProductsRequest.";
+    }
+    sendProductsListResponse(friendKey, userProducts);
+}
+
+void Core::handleProductsListResponse(const ToxPk& friendKey, const QByteArray& payload)
+{
+    QList<Product> receivedProducts;
+    QDataStream stream(payload);
+    stream >> receivedProducts;
+
+    if (stream.status() != QDataStream::Ok) {
+        qWarning() << "Failed to deserialize products list from friend" << friendKey.toString();
+        return;
+    }
+    qDebug() << "Received MSG_TYPE_PRODUCTS_LIST_RESPONSE from friend" << friendKey.toString() << "with" << receivedProducts.count() << "products.";
+
+    if (m_productRepository) {
+        for (const Product& product : receivedProducts) {
+            // Ensure ownerToxId is set to the friend's ID for cached products
+            Product productToCache = product;
+            productToCache.ownerToxId = friendKey; // Crucial for identifying cached products' owner
+            if (!m_productRepository->cacheFriendProduct(productToCache)) {
+                qWarning() << "Failed to cache product" << productToCache.productId << "from friend" << friendKey.toString();
+            }
+        }
+        qDebug() << "Cached" << receivedProducts.count() << "products from friend" << friendKey.toString();
+    } else {
+        qWarning() << "ProductRepository not available in handleProductsListResponse.";
+    }
+    emit productsListReceived(friendKey, receivedProducts);
+}
+
+void Core::handleProductPurchaseRequest(const ToxPk& buyerKey, const QByteArray& payload)
+{
+    QString productId;
+    QString shippingAddress;
+    QDataStream stream(payload);
+    stream >> productId >> shippingAddress;
+
+    if (stream.status() != QDataStream::Ok) {
+        qWarning() << "Failed to deserialize product purchase request from friend" << buyerKey.toString();
+        return;
+    }
+
+    qDebug() << "Received MSG_TYPE_PRODUCT_PURCHASE_REQUEST from friend" << buyerKey.toString() << "for product" << productId;
+
+    if (m_productRepository) {
+        Product product = m_productRepository->getProduct(productId);
+        if (!product.productId.isEmpty()) {
+            qDebug() << "Product details found for purchase request: " << product.name << "Owner:" << product.ownerToxId.toString();
+            // Further validation: check if selfPublicKey is the owner of this product
+            if (product.ownerToxId != getSelfPublicKey()) {
+                 qWarning() << "Purchase request for product" << productId << "but self (" << getSelfPublicKey().toString() << ") is not the owner (" << product.ownerToxId.toString() << "). Ignoring.";
+                 return; // Do not emit if current user is not the seller
+            }
+        } else {
+            qWarning() << "Product" << productId << "not found in repository for purchase request from" << buyerKey.toString();
+        }
+    } else {
+        qWarning() << "ProductRepository not available in handleProductPurchaseRequest.";
+    }
+    emit productPurchaseRequestReceived(buyerKey, productId, shippingAddress);
+}
+
+
+// --- QDataStream Operators for Product and ToxPk ---
+// These should ideally be in product.cpp or a common serialization utility file,
+// but placing them here for now to ensure they are part of the diff.
+// Make sure product.h is included.
+
+// For Product
+QDataStream& operator<<(QDataStream& out, const Product& product)
+{
+    out << product.productId << product.ownerToxId << product.name << product.description
+        << product.price << product.currency << product.imagePathOrData
+        << product.timestamp << product.isShared;
+    return out;
+}
+
+QDataStream& operator>>(QDataStream& in, Product& product)
+{
+    in >> product.productId >> product.ownerToxId >> product.name >> product.description
+       >> product.price >> product.currency >> product.imagePathOrData
+       >> product.timestamp >> product.isShared;
+    return in;
+}
+
+// For ToxPk
+QDataStream& operator<<(QDataStream& out, const ToxPk& pk)
+{
+    out << pk.getData(); 
+    return out;
+}
+
+QDataStream& operator>>(QDataStream& in, ToxPk& pk)
+{
+    QByteArray data;
+    in >> data;
+    pk = ToxPk(data); 
+    return in;
+}
+// --- End QDataStream Operators ---

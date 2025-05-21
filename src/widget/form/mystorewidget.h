@@ -2,32 +2,37 @@
 #define MYSTOREWIDGET_H
 
 #include <QWidget>
-#include "src/model/product.h" // Assuming Product is defined here
+#include "src/model/product.h"
+#include "src/persistence/productrepository.h" // Added include
+#include <QList> // For QList<Product>
 
 // Forward declarations
 namespace Ui {
 class MyStoreWidget;
 }
-class ProductRepository;
+class Core; // Forward declare Core
 class QItemSelection;
+class ContentDialog; 
+class QLayout; 
+class QStandardItemModel; // Added for m_productsModel
 
 class MyStoreWidget : public QWidget
 {
     Q_OBJECT
 
 public:
-    explicit MyStoreWidget(QWidget *parent = nullptr);
+    explicit MyStoreWidget(Core* coreInstance, QWidget *parent = nullptr); // Added Core*
     ~MyStoreWidget();
 
-    void loadUserProducts(const QList<Product>& products);
     void setProductRepository(ProductRepository* repository);
+    void loadUserProducts(); // To load/refresh products for the current user
 
-    // Method to show the widget, potentially in a dialog or a layout
-    void show(class ContentDialog* dialog); // If using ContentDialog
-    void show(class QLayout* layout);    // If using a direct layout
+    void show(ContentDialog* dialog);
+    void show(QLayout* layout);
+    bool isShown() const; 
 
 private slots:
-    void onAddProductClicked();
+    void onAddOrUpdateProductClicked(); // Renamed from onAddProductClicked
     void onSelectImageClicked();
     void onEditProductClicked();
     void onDeleteProductClicked();
@@ -35,14 +40,17 @@ private slots:
 
 private:
     Ui::MyStoreWidget *ui;
-    ProductRepository* m_productRepository;
+    Core* m_core; // Added Core member
+    ProductRepository* m_productRepository = nullptr;
     QString m_selectedImagePath;
-    // Add a model for the QTableView, e.g., QStandardItemModel or a custom model
-    // QStandardItemModel* m_productsModel; 
+    QStandardItemModel* m_productsModel; 
+    QString m_editingProductId; // To store ID of product being edited
 
     void clearInputFields();
-    void populateProductView(const Product& product); // Helper to add/update product in view
     void setupProductView();
+    void populateProductInView(const Product& product, int row = -1); // Helper to add/update product in view
+    Product getProductFromInputFields() const;
+    void setInputFieldsFromProduct(const Product& product);
 };
 
 #endif // MYSTOREWIDGET_H

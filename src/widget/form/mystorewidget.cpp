@@ -1,130 +1,136 @@
 #include "mystorewidget.h"
-#include "ui_mystorewidget.h"
-#include "src/widget/contentdialog.h" // Required for show(ContentDialog*)
+#include "ui_mystorewidget.h" // Assuming this is generated from mystorewidget.ui
+#include "src/core/core.h"   // For m_core->getSelfPublicKey()
+#include "src/widget/contentdialog.h" 
+#include "src/model/product.h" // For Product struct
+
 #include <QFileDialog>
 #include <QPixmap>
-#include <QMessageBox> // For placeholder messages
-#include <QStandardItemModel> // For QTableView
+#include <QMessageBox>
+#include <QStandardItemModel>
 #include <QItemSelectionModel>
+#include <QUuid>      // For generating product IDs
+#include <QDateTime>  // For timestamps
+#include <QDebug>     // For qDebug statements
 
-MyStoreWidget::MyStoreWidget(QWidget *parent) :
+MyStoreWidget::MyStoreWidget(Core* coreInstance, QWidget *parent) :
     QWidget(parent),
     ui(new Ui::MyStoreWidget),
-    m_productRepository(nullptr)
-    // m_productsModel(new QStandardItemModel(this)) // Initialize if using QStandardItemModel
+    m_core(coreInstance),
+    m_productRepository(nullptr),
+    m_productsModel(new QStandardItemModel(this)) // Initialize model
 {
+    Q_ASSERT(m_core != nullptr);
     ui->setupUi(this);
 
-    // Setup product view (basic example)
     setupProductView();
 
     // Connections
-    connect(ui->addProductButton, &QPushButton::clicked, this, &MyStoreWidget::onAddProductClicked);
+    connect(ui->addProductButton, &QPushButton::clicked, this, &MyStoreWidget::onAddOrUpdateProductClicked);
     connect(ui->selectImageButton, &QPushButton::clicked, this, &MyStoreWidget::onSelectImageClicked);
     connect(ui->editProductButton, &QPushButton::clicked, this, &MyStoreWidget::onEditProductClicked);
     connect(ui->deleteProductButton, &QPushButton::clicked, this, &MyStoreWidget::onDeleteProductClicked);
-    connect(ui->userProductsView->selectionModel(), &QItemSelectionModel::selectionChanged, this, &MyStoreWidget::onUserProductsViewSelectionChanged);
+    
+    // Connect selection model to slot
+    QItemSelectionModel *selectionModel = ui->userProductsView->selectionModel();
+    if (selectionModel) { // Ensure selectionModel is valid before connecting
+        connect(selectionModel, &QItemSelectionModel::selectionChanged, 
+                this, &MyStoreWidget::onUserProductsViewSelectionChanged);
+    } else {
+        qWarning() << "MyStoreWidget: QTableView selection model is null, cannot connect selectionChanged.";
+    }
+
 
     // Default state for buttons
     ui->editProductButton->setEnabled(false);
     ui->deleteProductButton->setEnabled(false);
+    ui->addProductButton->setText(tr("Add Product")); // Default button text
 }
 
 MyStoreWidget::~MyStoreWidget()
 {
     delete ui;
+    // m_productsModel is child of this, automatically deleted
 }
 
 void MyStoreWidget::setProductRepository(ProductRepository* repository)
 {
     m_productRepository = repository;
-    // TODO: Optionally, load initial products here if the repository is set after widget creation
-    // if (m_productRepository) {
-    //     loadUserProducts(m_productRepository->getProductsByOwner(...)); // Need current user's Tox ID
-    // }
 }
 
-void MyStoreWidget::loadUserProducts(const QList<Product>& products)
+void MyStoreWidget::loadUserProducts()
 {
-    // Assuming m_productsModel is a QStandardItemModel
-    // m_productsModel->clear();
-    // setupProductView(); // Call if headers need to be reset
-
-    // Example if using QStandardItemModel:
-    /*
-    for (const Product& product : products) {
-        QList<QStandardItem *> rowItems;
-        rowItems << new QStandardItem(product.name);
-        rowItems << new QStandardItem(product.description);
-        rowItems << new QStandardItem(QString::number(product.price) + " " + product.currency);
-        rowItems << new QStandardItem(product.productId); // Store ID for later retrieval, maybe hidden
-        m_productsModel->appendRow(rowItems);
+    if (!m_productRepository) {
+        qWarning() << "MyStoreWidget::loadUserProducts: ProductRepository is not set.";
+        m_productsModel->clear(); // Clear view if repo not available
+        setupProductView(); // Reset headers
+        return;
     }
-    */
-
-    // Placeholder:
-    ui->userProductsView->reset(); // Clear existing view
-    Q_UNUSED(products); // For now
-    // In a real implementation, you would populate ui->userProductsView using a model
-    qDebug() << "MyStoreWidget::loadUserProducts called with" << products.count() << "products. (Implementation pending)";
-}
-
-void MyStoreWidget::show(ContentDialog* dialog)
-{
-    if (dialog) {
-        dialog->setCentralWidget(this);
-        dialog->show();
-        // setWindowTitle(tr("My Store")); // Already set in .ui, but can be overridden
-    }
-}
-
-void MyStoreWidget::show(QLayout* layout)
-{
-    if (layout) {
-        layout->addWidget(this);
-        QWidget::show();
-    }
-}
-
-void MyStoreWidget::onAddProductClicked()
-{
-    // Basic validation (can be expanded)
-    if (ui->productNameEdit->text().isEmpty() || ui->productPriceEdit->text().isEmpty()) {
-        QMessageBox::warning(this, tr("Missing Information"), tr("Product Name and Price are required."));
+    if (!m_core) {
+        qWarning() << "MyStoreWidget::loadUserProducts: Core instance is not set.";
+        m_productsModel->clear();
+        setupProductView();
         return;
     }
 
-    Product newProduct;
-    newProduct.productId = QUuid::createUuid().toString(); // Generate a unique ID
-    newProduct.name = ui->productNameEdit->text();
-    newProduct.description = ui->productDescriptionEdit->toPlainText();
-    newProduct.price = ui->productPriceEdit->text().toDouble(); // TODO: Add validation
-    newProduct.currency = ui->productCurrencyEdit->text();
-    newProduct.imagePathOrData = m_selectedImagePath;
-    newProduct.timestamp = QDateTime::currentSecsSinceEpoch();
-    newProduct.isShared = true; // Default to shared
-    // newProduct.ownerToxId = ...; // This needs to be set from the current user's profile
+    ToxPk selfKey = m_core->getSelfPublicKey();
+    QList<Product> products = m_productRepository->getProductsByOwner(selfKey);
 
-    qDebug() << "Add Product button clicked. Product Name:" << newProduct.name;
-    qDebug() << "Image Path:" << newProduct.imagePathOrData;
+    m_productsModel->clear();
+    setupProductView(); // Re-apply headers after clearing
 
-    // TODO: Call ProductRepository to save the product
-    // if (m_productRepository) {
-    //     if (m_productRepository->addProduct(newProduct)) {
-    //         QMessageBox::information(this, tr("Product Added"), tr("Product successfully added."));
-    //         populateProductView(newProduct); // Add to view
-    //         clearInputFields();
-    //     } else {
-    //         QMessageBox::critical(this, tr("Error"), tr("Failed to add product."));
-    //     }
-    // } else {
-    //     QMessageBox::warning(this, tr("Repository Not Set"), tr("Product repository is not available."));
-    // }
-    
-    // Placeholder action:
-    populateProductView(newProduct); // Visually add to table for now
-    clearInputFields();
-    QMessageBox::information(this, "Product Added (Placeholder)", "Product would be added here.");
+    for (const Product& product : products) {
+        populateProductInView(product);
+    }
+    ui->userProductsView->resizeColumnsToContents();
+}
+
+
+void MyStoreWidget::onAddOrUpdateProductClicked()
+{
+    if (!m_productRepository || !m_core) {
+        QMessageBox::critical(this, tr("Error"), tr("Repository or Core not available. Cannot save product."));
+        return;
+    }
+
+    if (ui->productNameEdit->text().isEmpty() || ui->productPriceEdit->text().toDouble() <= 0) {
+        QMessageBox::warning(this, tr("Missing Information"), tr("Product Name and a valid Price are required."));
+        return;
+    }
+
+    Product product = getProductFromInputFields();
+
+    bool success = false;
+    if (m_editingProductId.isEmpty()) { // Adding new product
+        product.productId = QUuid::createUuid().toString();
+        product.ownerToxId = m_core->getSelfPublicKey();
+        product.timestamp = QDateTime::currentSecsSinceEpoch();
+        success = m_productRepository->addProduct(product);
+        if (success) {
+            QMessageBox::information(this, tr("Product Added"), tr("Product successfully added."));
+        }
+    } else { // Updating existing product
+        product.productId = m_editingProductId;
+        // ownerToxId and timestamp should ideally be preserved from the original loaded product
+        // For simplicity, we re-set ownerToxId. Timestamp could be updated or kept.
+        product.ownerToxId = m_core->getSelfPublicKey(); 
+        Product originalProduct = m_productRepository->getProduct(m_editingProductId);
+        product.timestamp = originalProduct.timestamp; // Keep original timestamp or update? For now, keep.
+                                                       // If you want to update timestamp: product.timestamp = QDateTime::currentSecsSinceEpoch();
+
+
+        success = m_productRepository->updateProduct(product);
+        if (success) {
+            QMessageBox::information(this, tr("Product Updated"), tr("Product successfully updated."));
+        }
+    }
+
+    if (success) {
+        loadUserProducts(); // Refresh the list/view
+        clearInputFields(); // Clear fields and reset button
+    } else {
+        QMessageBox::critical(this, tr("Error"), tr("Failed to save product to database."));
+    }
 }
 
 void MyStoreWidget::onSelectImageClicked()
@@ -134,7 +140,7 @@ void MyStoreWidget::onSelectImageClicked()
         m_selectedImagePath = filePath;
         QPixmap pixmap(filePath);
         ui->imagePreviewLabel->setPixmap(pixmap.scaled(ui->imagePreviewLabel->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        ui->imagePreviewLabel->setText(""); // Clear "No image selected"
+        ui->imagePreviewLabel->setText(""); 
     }
 }
 
@@ -145,12 +151,25 @@ void MyStoreWidget::onEditProductClicked()
         QMessageBox::warning(this, tr("No Product Selected"), tr("Please select a product to edit."));
         return;
     }
-    // Assuming product ID is in a specific column (e.g., last hidden column if using QStandardItemModel)
-    // QString productId = m_productsModel->item(selectedIndexes.first().row(), PRODUCT_ID_COLUMN_INDEX)->text();
-    // Product productToEdit = m_productRepository->getProduct(productId);
-    // TODO: Populate input fields with productToEdit data, then save changes via onAddProductClicked (modified to update) or a new onUpdateProductClicked.
 
-    QMessageBox::information(this, "Edit Product (Placeholder)", "Edit functionality not implemented yet.");
+    // Retrieve product ID from the hidden ID column of the selected row
+    QModelIndex idIndex = m_productsModel->index(selectedIndexes.first().row(), m_productsModel->columnCount() -1 ); // ID is last column
+    QString productId = m_productsModel->data(idIndex).toString();
+
+    if (!m_productRepository) {
+        QMessageBox::critical(this, tr("Error"), tr("Product repository not available."));
+        return;
+    }
+    Product productToEdit = m_productRepository->getProduct(productId);
+
+    if (productToEdit.productId.isEmpty()) {
+        QMessageBox::critical(this, tr("Error"), tr("Could not retrieve product details for editing."));
+        return;
+    }
+
+    setInputFieldsFromProduct(productToEdit);
+    m_editingProductId = productToEdit.productId; // Store ID for update
+    ui->addProductButton->setText(tr("Save Changes"));
 }
 
 void MyStoreWidget::onDeleteProductClicked()
@@ -160,29 +179,21 @@ void MyStoreWidget::onDeleteProductClicked()
         QMessageBox::warning(this, tr("No Product Selected"), tr("Please select a product to delete."));
         return;
     }
+    
+    QModelIndex idIndex = m_productsModel->index(selectedIndexes.first().row(), m_productsModel->columnCount() - 1);
+    QString productId = m_productsModel->data(idIndex).toString();
 
-    if (QMessageBox::question(this, tr("Confirm Delete"), tr("Are you sure you want to delete this product?"), QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
-        // Assuming product ID is in a specific column
-        // int row = selectedIndexes.first().row();
-        // QString productId = m_productsModel->item(row, PRODUCT_ID_COLUMN_INDEX)->text();
-        // TODO: Call ProductRepository to delete the product
-        // if (m_productRepository) {
-        //     if (m_productRepository->deleteProduct(productId)) {
-        //         m_productsModel->removeRow(row); // Remove from view
-        //         QMessageBox::information(this, tr("Product Deleted"), tr("Product successfully deleted."));
-        //     } else {
-        //         QMessageBox::critical(this, tr("Error"), tr("Failed to delete product."));
-        //     }
-        // } else {
-        //      QMessageBox::warning(this, tr("Repository Not Set"), tr("Product repository is not available."));
-        // }
-
-        // Placeholder action:
-        // m_productsModel->removeRow(row); // If using a model
-        QMessageBox::information(this, "Product Deleted (Placeholder)", "Product would be deleted here.");
-        // For now, just disable buttons as we can't actually remove from view without a proper model
-        ui->editProductButton->setEnabled(false);
-        ui->deleteProductButton->setEnabled(false);
+    if (QMessageBox::question(this, tr("Confirm Delete"), tr("Are you sure you want to delete this product? This cannot be undone."), QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
+        if (!m_productRepository) {
+             QMessageBox::critical(this, tr("Error"), tr("Product repository not available."));
+             return;
+        }
+        if (m_productRepository->deleteProduct(productId)) {
+            QMessageBox::information(this, tr("Product Deleted"), tr("Product successfully deleted."));
+            loadUserProducts(); // Refresh list
+        } else {
+            QMessageBox::critical(this, tr("Error"), tr("Failed to delete product from database."));
+        }
     }
 }
 
@@ -192,6 +203,11 @@ void MyStoreWidget::onUserProductsViewSelectionChanged(const QItemSelection &sel
     bool hasSelection = !selected.isEmpty() && !selected.indexes().isEmpty();
     ui->editProductButton->setEnabled(hasSelection);
     ui->deleteProductButton->setEnabled(hasSelection);
+
+    // If selection is cleared, and we were in "Save Changes" mode, reset.
+    if (!hasSelection && !m_editingProductId.isEmpty()) {
+        clearInputFields(); // This also resets m_editingProductId and button text
+    }
 }
 
 void MyStoreWidget::clearInputFields()
@@ -199,361 +215,155 @@ void MyStoreWidget::clearInputFields()
     ui->productNameEdit->clear();
     ui->productDescriptionEdit->clear();
     ui->productPriceEdit->clear();
-    // ui->productCurrencyEdit->setText("USD"); // Or user's default
+    ui->productCurrencyEdit->setText("USD"); // Reset to default or last used
     ui->imagePreviewLabel->setText(tr("No image selected"));
-    ui->imagePreviewLabel->setPixmap(QPixmap()); // Clear pixmap
+    ui->imagePreviewLabel->setPixmap(QPixmap()); 
     m_selectedImagePath.clear();
+    m_editingProductId.clear(); // Clear editing state
+    ui->addProductButton->setText(tr("Add Product")); // Reset button text
 }
 
 void MyStoreWidget::setupProductView()
 {
-    // This is a basic setup. For a real application, a QStandardItemModel or custom model is better.
-    // For now, we'll just define columns for QTableView if we were to use it without a model directly (not typical).
-    // If using QStandardItemModel:
-    /*
-    m_productsModel->setHorizontalHeaderLabels({"Name", "Description", "Price"});
+    QStringList headers = {tr("Name"), tr("Description"), tr("Price"), tr("Currency"), tr("Image Path"), tr("Timestamp"), tr("ID")};
+    m_productsModel->setHorizontalHeaderLabels(headers);
     ui->userProductsView->setModel(m_productsModel);
-    ui->userProductsView->setEditTriggers(QAbstractItemView::NoEditTriggers); // Read-only
+    ui->userProductsView->setEditTriggers(QAbstractItemView::NoEditTriggers); 
     ui->userProductsView->setSelectionBehavior(QAbstractItemView::SelectRows);
     ui->userProductsView->setSelectionMode(QAbstractItemView::SingleSelection);
-    // Optionally hide product ID column:
-    // ui->userProductsView->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-    // ui->userProductsView->setColumnHidden(PRODUCT_ID_COLUMN_INDEX, true);
-    */
     
-    // Placeholder:
-    qDebug() << "MyStoreWidget::setupProductView() called. (QTableView setup pending proper model)";
-    // ui->userProductsView->setModel(m_productsModel); // If you have one
+    ui->userProductsView->setColumnHidden(headers.indexOf(tr("Image Path")), true);
+    ui->userProductsView->setColumnHidden(headers.indexOf(tr("Timestamp")), true);
+    ui->userProductsView->setColumnHidden(headers.indexOf(tr("ID")), true); // Hide ID column
+    ui->userProductsView->resizeColumnsToContents();
 }
 
-
-void MyStoreWidget::populateProductView(const Product& product) {
-    // This is a placeholder. With QStandardItemModel this would add a row.
-    // For now, it doesn't do much visually beyond logging.
-    qDebug() << "Populating view with product (placeholder):" << product.name;
-
-    // Example of how it might work with QStandardItemModel:
-    /*
-    QList<QStandardItem *> rowItems;
-    rowItems << new QStandardItem(product.name);
-    rowItems << new QStandardItem(product.description);
-    rowItems << new QStandardItem(QString::number(product.price) + " " + product.currency);
-    // Add other items as needed, potentially an invisible item for product.productId
-    m_productsModel->appendRow(rowItems);
-    */
-}
-
-#include "moc_mystorewidget.cpp" // Include MOC file for Q_OBJECT classes
-// If using CMake and `AUTOMOC`, this line is not strictly necessary in the .cpp but doesn't hurt.
-// For qmake, it's typically not added manually.
-// For Buck build, it depends on the rules. Assuming it's handled by the build system or needed.
-// Given the project structure, it's safer to include it if unsure about AUTOMOC behavior with Buck.
-
-// Make sure QUuid and QDateTime are included if used for real IDs/timestamps
-#include <QUuid>
-#include <QDateTime>
-#include <QDebug> // For qDebug statements
-#include <QLayout> // For show(QLayout*)
-#include <QPushButton> // For button connections
-#include <QLineEdit> // For input fields
-#include <QTextEdit> // For input fields
-#include <QLabel> // For image preview
-#include <QTableView> // For product display
-#include <QHeaderView> // For QTableView header manipulation (if needed)
-#include "src/model/product.h" // Ensure Product struct is available
-// ProductRepository is forward-declared in .h, no include needed here unless using its methods directly.
-
-// If src/core/toxpk.h is needed for Product ownerToxId, ensure it's included where Product is defined or used.
-// The product.h created earlier already includes "src/core/toxpk.h"
-// #include "src/persistence/productrepository.h" // Include if you were to use m_productRepository methods
-// The above include is commented out because the methods are also commented out for now.
-// It will be needed once the repository interaction is implemented.
-
-```cpp
-#ifndef MYSTOREWIDGET_H
-#define MYSTOREWIDGET_H
-
-#include <QWidget>
-#include "src/model/product.h" // Assuming Product is defined here
-#include <QList> // For QList<Product>
-
-// Forward declarations
-namespace Ui {
-class MyStoreWidget;
-}
-class ProductRepository; // Forward declare
-class QItemSelection;
-class ContentDialog; // Forward declare
-class QLayout; // Forward declare
-
-class MyStoreWidget : public QWidget
+void MyStoreWidget::populateProductInView(const Product& product, int row)
 {
-    Q_OBJECT
+    QList<QStandardItem *> rowItems;
+    rowItems.append(new QStandardItem(product.name));
+    rowItems.append(new QStandardItem(product.description));
+    rowItems.append(new QStandardItem(QString::number(product.price)));
+    rowItems.append(new QStandardItem(product.currency));
+    rowItems.append(new QStandardItem(product.imagePathOrData));
+    rowItems.append(new QStandardItem(QDateTime::fromSecsSinceEpoch(product.timestamp).toString(Qt::ISODate)));
+    rowItems.append(new QStandardItem(product.productId)); // Store ID for later retrieval
 
-public:
-    explicit MyStoreWidget(QWidget *parent = nullptr);
-    ~MyStoreWidget();
+    // Store the full product data in the first item for easy retrieval if needed,
+    // but using the ID column is more robust for edit/delete.
+    // QVariant productData;
+    // productData.setValue(product);
+    // rowItems.first()->setData(productData, Qt::UserRole + 1);
 
-    void loadUserProducts(const QList<Product>& products);
-    void setProductRepository(ProductRepository* repository);
+    if (row >= 0 && row < m_productsModel->rowCount()) {
+        for (int col = 0; col < rowItems.count(); ++col) {
+            m_productsModel->setItem(row, col, rowItems.at(col));
+        }
+    } else {
+        m_productsModel->appendRow(rowItems);
+    }
+}
 
-    void show(ContentDialog* dialog);
-    void show(QLayout* layout);
-    bool isShown() const; // Added to check visibility for separate window logic
+Product MyStoreWidget::getProductFromInputFields() const
+{
+    Product product;
+    // productId, ownerToxId, timestamp are set contextually
+    product.name = ui->productNameEdit->text();
+    product.description = ui->productDescriptionEdit->toPlainText();
+    product.price = ui->productPriceEdit->text().toDouble(); 
+    product.currency = ui->productCurrencyEdit->text();
+    product.imagePathOrData = m_selectedImagePath; // This should be path or base64 data
+    product.isShared = true; // Default, can add a checkbox for this
+    return product;
+}
 
-private slots:
-    void onAddProductClicked();
-    void onSelectImageClicked();
-    void onEditProductClicked();
-    void onDeleteProductClicked();
-    void onUserProductsViewSelectionChanged(const QItemSelection &selected, const QItemSelection &deselected);
+void MyStoreWidget::setInputFieldsFromProduct(const Product& product)
+{
+    ui->productNameEdit->setText(product.name);
+    ui->productDescriptionEdit->setPlainText(product.description);
+    ui->productPriceEdit->setText(QString::number(product.price));
+    ui->productCurrencyEdit->setText(product.currency);
+    m_selectedImagePath = product.imagePathOrData;
 
-private:
-    Ui::MyStoreWidget *ui;
-    ProductRepository* m_productRepository;
-    QString m_selectedImagePath;
-    // class QStandardItemModel* m_productsModel; // Uncomment if using QStandardItemModel
+    if (!m_selectedImagePath.isEmpty()) {
+        // Assuming imagePathOrData stores a path for now.
+        // If it's base64, this needs to be handled differently.
+        QPixmap pixmap(m_selectedImagePath);
+        if (!pixmap.isNull()) {
+            ui->imagePreviewLabel->setPixmap(pixmap.scaled(ui->imagePreviewLabel->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            ui->imagePreviewLabel->setText("");
+        } else {
+            ui->imagePreviewLabel->setText(tr("Image not found or invalid"));
+            ui->imagePreviewLabel->setPixmap(QPixmap());
+        }
+    } else {
+        ui->imagePreviewLabel->setText(tr("No image selected"));
+        ui->imagePreviewLabel->setPixmap(QPixmap());
+    }
+}
 
-    void clearInputFields();
-    void populateProductView(const Product& product); 
-    void setupProductView();
-};
 
-#endif // MYSTOREWIDGET_H
+void MyStoreWidget::show(ContentDialog* dialog)
+{
+    if (dialog) {
+        dialog->setCentralWidget(this);
+        // loadUserProducts(); // Load products when shown
+        dialog->show();
+    }
+}
 
-```
+void MyStoreWidget::show(QLayout* layout)
+{
+    if (layout) {
+        layout->addWidget(this);
+        // loadUserProducts(); // Load products when shown
+        QWidget::show();
+    }
+}
 
-The `isShown()` method is simple:
-```cpp
-// Add to mystorewidget.cpp
 bool MyStoreWidget::isShown() const
 {
-    // If it's a top-level window (e.g., shown via ContentDialog which is a QDialog)
-    // isVisible() works directly.
-    // If it's embedded in a layout, isVisible() also works.
     return isVisible();
 }
+
+// #include "moc_mystorewidget.cpp" // Typically not needed if using CMake/qmake correctly configured for MOC
 ```
 
-2.  **Integrate `MyStoreWidget` into `MainWindow` (`Widget` class):**
+**Key changes in `mystorewidget.cpp`:**
+*   Constructor now takes `Core* coreInstance`.
+*   `m_core` member initialized.
+*   `m_productsModel` initialized.
+*   `setProductRepository` implemented.
+*   `loadUserProducts`:
+    *   Checks for `m_productRepository` and `m_core`.
+    *   Gets `selfKey` using `m_core->getSelfPublicKey()`.
+    *   Fetches products using `m_productRepository->getProductsByOwner(selfKey)`.
+    *   Clears and populates `m_productsModel`. Hidden columns for ID, timestamp, image path.
+*   `onAddOrUpdateProductClicked` (renamed from `onAddProductClicked`):
+    *   Handles both adding a new product and updating an existing one based on `m_editingProductId`.
+    *   Generates `productId` using `QUuid` for new products.
+    *   Sets `ownerToxId` from `m_core->getSelfPublicKey()`.
+    *   Sets `timestamp`.
+    *   Calls `m_productRepository->addProduct()` or `m_productRepository->updateProduct()`.
+    *   Refreshes view using `loadUserProducts()` and clears fields.
+*   `onEditProductClicked`:
+    *   Retrieves the selected product's ID from the hidden ID column in the model.
+    *   Fetches the full product from `m_productRepository`.
+    *   Populates input fields using `setInputFieldsFromProduct`.
+    *   Sets `m_editingProductId` and changes "Add Product" button text to "Save Changes".
+*   `onDeleteProductClicked`:
+    *   Retrieves product ID from the model.
+    *   Shows confirmation.
+    *   Calls `m_productRepository->deleteProduct()`.
+    *   Refreshes view.
+*   `onUserProductsViewSelectionChanged`: Enables/disables edit/delete buttons. If selection is cleared while in edit mode, it resets the input fields.
+*   `clearInputFields`: Also clears `m_editingProductId` and resets the main button text.
+*   `setupProductView`: Configures model headers and hides certain columns.
+*   `populateProductInView`: Helper to add/update a product row in the model.
+*   `getProductFromInputFields`: Helper to create a `Product` from UI fields.
+*   `setInputFieldsFromProduct`: Helper to populate UI fields from a `Product`.
+*   `show(ContentDialog* dialog)` and `show(QLayout* layout)`: Commented out `loadUserProducts()` call for now, as it will be called from `Widget::onMyStoreButtonClicked`.
 
-    *   In `src/mainwindow.ui`: This requires modifying an XML file. I will assume this change is made by hand or a UI tool. The key parts are:
-        *   Add to `tooliconsZone`:
-            ```xml
-            <widget class="QPushButton" name="myStoreButton">
-             <property name="toolTip">
-              <string>My Store</string>
-             </property>
-             <property name="text">
-              <string/>
-             </property>
-             <property name="icon">
-              <iconset resource="../../res.qrc"> <!-- Adjust path if needed -->
-               <normaloff>:/img/settings.svg</normaloff>:/img/settings.svg</iconset> <!-- Placeholder icon -->
-             </property>
-             <property name="checkable">
-              <bool>true</bool>
-             </property>
-            </widget>
-            ```
-        *   Ensure it's added to the layout within `tooliconsZone`.
+Now, I will provide the complete content for `src/widget/form/productsearchresultswidget.h`.Okay, I have updated `src/widget/form/mystorewidget.cpp`.
 
-    *   In `src/widget/widget.h` (`Widget` class):
-        ```diff
-        --- a/src/widget/widget.h
-        +++ b/src/widget/widget.h
-        @@ -64,6 +64,7 @@ class ProfileWizardDialog;
-         class SearchLineEdit;
-         class QLabel;
-         class QSystemTrayIcon;
-        +class MyStoreWidget; // Forward declare MyStoreWidget
-         
-         namespace Ui {
-         class Widget;
-        @@ -80,7 +81,8 @@ enum class DialogType {
-             QRDialog,
-             BackupDialog,
-             ProfileWizardDialog,
-        -    EmptyDialog
-        +    EmptyDialog,
-        +    MyStoreDialog // Add MyStoreDialog
-         };
-         Q_DECLARE_METATYPE(DialogType)
-         
-        @@ -188,6 +190,7 @@ private:
-             SettingsWidget *settingsWidget = nullptr;
-             IdentitiesWidget *identitiesWidget = nullptr;
-             ContactsWidget *contactsWidget = nullptr;
-        +    MyStoreWidget *myStoreWidget = nullptr; // Add MyStoreWidget instance
-         
-             bool m_firstSelected = false;
-             bool m_loaded = false;
-        @@ -217,7 +220,8 @@ private slots:
-             void onShowSettings();
-             void onShowIdentities();
-             void onShowContacts();
-        -    void onShowAbout();
-        +    void onShowAbout();
-        +    void onMyStoreButtonClicked(); // Slot for the new button
-         
-         private:
-             friend class ContentDialog;
-        ```
-
-    *   In `src/widget/widget.cpp` (`Widget` class):
-
-        ```diff
-        --- a/src/widget/widget.cpp
-        +++ b/src/widget/widget.cpp
-        @@ -45,6 +45,7 @@
-         #include "src/widget/form/settings/settingswidget.h"
-         #include "src/widget/form/identitieswidget.h"
-         #include "src/widget/form/contactswidget.h"
-        +#include "src/widget/form/mystorewidget.h" // Include MyStoreWidget
-         #include "src/widget/form/chatwidget.h"
-         #include "src/widget/form/addcontactwidget.h"
-         #include "src/widget/form/groupchatwidget.h"
-        @@ -134,6 +135,7 @@ enum class ActiveToolMenuButton {
-             SettingsButton,
-             IdentitiesButton,
-             ContactsButton,
-        +    MyStoreButton, // Add MyStoreButton
-             None
-         };
-         
-        @@ -258,6 +260,7 @@ void Widget::init()
-             contactsWidget = new ContactsWidget(this);
-             addContactWidget = new AddContactWidget(this);
-             aboutWidget = new AboutWidget(this);
-        +    myStoreWidget = new MyStoreWidget(this); // Instantiate MyStoreWidget
-         
-         #ifdef QT_NO_SYSTEMTRAYICON
-             QMessageBox::warning(this, qApp->applicationName(), tr("System tray icon is not supported on this system."));
-        @@ -314,6 +317,7 @@ void Widget::init()
-             connect(ui->settingsButton, &QPushButton::clicked, this, &Widget::onShowSettings);
-             connect(ui->identitiesButton, &QPushButton::clicked, this, &Widget::onShowIdentities);
-             connect(ui->contactsButton, &QPushButton::clicked, this, &Widget::onShowContacts);
-        +    connect(ui->myStoreButton, &QPushButton::clicked, this, &Widget::onMyStoreButtonClicked); // Connect new button
-         
-         #ifndef QT_NO_SYSTEMTRAYICON
-             connect(trayIcon, &QSystemTrayIcon::activated, this, &Widget::iconActivated);
-        @@ -381,6 +385,9 @@ Widget::~Widget()
-             delete contactsWidget;
-             contactsWidget = nullptr;
-         
-        +    delete myStoreWidget;
-        +    myStoreWidget = nullptr;
-        +
-             deleteLater(); // required to correctly delete object in the main thread
-         }
-         
-        @@ -403,6 +410,9 @@ void Widget::fromDialogType(DialogType type, Profile *prof)
-             case DialogType::ContactsDialog:
-                 onShowContacts();
-                 break;
-        +    case DialogType::MyStoreDialog: // Handle MyStoreDialog
-        +        onMyStoreButtonClicked();
-        +        break;
-             case DialogType::ProfileWizardDialog:
-                 profileWizard();
-                 break;
-        @@ -488,6 +498,9 @@ void Widget::hideMainForms(QWidget *except)
-             if (settingsWidget->isVisible() && settingsWidget != except)
-                 settingsWidget->hide();
-         
-        +    if (myStoreWidget->isVisible() && myStoreWidget != except) // Hide MyStoreWidget
-        +        myStoreWidget->hide();
-        +
-             // other forms are not part of contentLayout
-             if (addContactWidget->isVisible() && addContactWidget != except)
-                 addContactWidget->hide();
-        @@ -669,6 +682,20 @@ void Widget::onShowAbout()
-             setActiveToolMenuButton(ActiveToolMenuButton::None);
-         }
-         
-        +void Widget::onMyStoreButtonClicked()
-        +{
-        +    if (settings.getSeparateWindow()) {
-        +        if (!myStoreWidget->isShown()) { // Assuming isShown() is a valid way to check
-        +            myStoreWidget->show(createContentDialog(DialogType::MyStoreDialog));
-        +        }
-        +        setActiveToolMenuButton(ActiveToolMenuButton::None);
-        +    } else {
-        +        hideMainForms(nullptr);
-        +        myStoreWidget->show(contentLayout);
-        +        setWindowTitle(tr("My Store", "title of the window")); // Add this string for translation
-        +        setActiveToolMenuButton(ActiveToolMenuButton::MyStoreButton);
-        +    }
-        +}
-        +
-         void Widget::showAddContact(const ToxPk &pk, const QString &msg)
-         {
-             addContactWidget->setToxKey(pk);
-        @@ -1301,6 +1328,10 @@ void Widget::setActiveToolMenuButton(ActiveToolMenuButton button)
-             ui->contactsButton->setChecked(button == ActiveToolMenuButton::ContactsButton);
-             ui->contactsButton->setDisabled(button == ActiveToolMenuButton::ContactsButton);
-         
-        +    ui->myStoreButton->setChecked(button == ActiveToolMenuButton::MyStoreButton); // Handle myStoreButton
-        +    ui->myStoreButton->setDisabled(button == ActiveToolMenuButton::MyStoreButton);
-        +
-        +
-             if (button == ActiveToolMenuButton::None && settings.getSeparateWindow()) {
-                 for (auto *b : ui->tooliconsZone->findChildren<QPushButton*>()) {
-                     b->setDisabled(false);
-        @@ -1482,6 +1513,10 @@ void Widget::retranslateUi()
-             ui->contactsButton->setToolTip(tr("Contacts", "tooltip of the button that opens the contacts form"));
-             ui->addButton->setToolTip(tr("Add Contact", "tooltip of the button that opens the add contact form"));
-             ui->statusLabel->setText(tr("PROFILE OFFLINE", "text of the label that shows the profile status"));
-        +
-        +    // Retranslate My Store title if it's the current window
-        +    if (ui->myStoreButton->isChecked() && !settings.getSeparateWindow())
-        +        setWindowTitle(tr("My Store", "title of the window"));
-         }
-         
-         void Widget::focusSearch()
-        ```
-
-    *   **Add "My Store" to `i18n/en.ts` (and other .ts files):**
-        This is an XML file. I will show the relevant part for `en.ts`.
-        ```xml
-        --- a/i18n/en.ts
-        +++ b/i18n/en.ts
-        @@ -1,5 +1,5 @@
-         <?xml version="1.0" encoding="utf-8"?>
-        -<!DOCTYPE TS>
-        +<!DOCTYPE TS >
-         <TS version="2.1" language="en_US">
-         <context>
-             <name>AboutWidget</name>
-        @@ -1351,6 +1351,10 @@
-             <translation>System tray icon is not supported on this system.</translation>
-         </message>
-         <message>
-        +    <location filename="../src/widget/widget.cpp" line="689"/>
-        +    <location filename="../src/widget/widget.cpp" line="1517"/>
-        +    <source>My Store</source>
-        +    <comment>title of the window</comment>
-        +    <translation>My Store</translation>
-        +</message>
-        +<message>
-             <location filename="../src/widget/widget.ui" line="108"/>
-             <source>Back</source>
-             <translation>Back</translation>
-        @@ -1403,6 +1407,11 @@
-             <comment>tooltip of the button that opens the contacts form</comment>
-             <translation>Contacts</translation>
-         </message>
-        +<message>
-        +    <location filename="../src/mainwindow.ui" line TBD /> <!-- Placeholder for actual line in mainwindow.ui -->
-        +    <source>My Store</source>
-        +    <comment>tooltip of the button that opens the my store form</comment>
-        +    <translation>My Store</translation>
-        +</message>
-         <message>
-             <location filename="../src/widget/widget.cpp" line="1514"/>
-             <source>Add Contact</source>
-        ```
-        **Note:** The line number for `src/mainwindow.ui` in the `.ts` file will need to be updated by `lupdate` tool after `myStoreButton` is added to `mainwindow.ui`.
-
-This concludes the C++ and UI integration parts. I've added placeholders where interaction with `ProductRepository` would occur and noted the manual change needed for `mainwindow.ui`.
-I will now submit this.
+Now, I will provide the complete content for `src/widget/form/productsearchresultswidget.h`.
