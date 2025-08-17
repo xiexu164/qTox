@@ -1,0 +1,4 @@
+# Hashes of file build rules.
+cc04145c543e93372bbe9ae47e6f4a48 CMakeFiles/mimi-chat_autogen
+cc04145c543e93372bbe9ae47e6f4a48 CMakeFiles/mimi-chat_autogen_timestamp_deps
+91572c8ecf9fa7193654e1ac37c5a0d7 mimi-chat_autogen/timestamp

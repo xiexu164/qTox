@@ -1,0 +1,5 @@
+/app/mimi/build/CMakeFiles/mimi-chat.dir
+/app/mimi/build/CMakeFiles/edit_cache.dir
+/app/mimi/build/CMakeFiles/rebuild_cache.dir
+/app/mimi/build/CMakeFiles/mimi-chat_autogen_timestamp_deps.dir
+/app/mimi/build/CMakeFiles/mimi-chat_autogen.dir
